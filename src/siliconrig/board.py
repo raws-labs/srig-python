@@ -1,11 +1,15 @@
 """High-level Board convenience wrapper."""
 
+import sys
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any
 
 from siliconrig.client import Client
 from siliconrig.session import Session
+
+if TYPE_CHECKING:
+    from typing import Self  # Python 3.11+
 
 
 class Board:
@@ -40,13 +44,18 @@ class Board:
         self._session: Session | None = None
         self._ctx: Any = None
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> "Self":
         self._client = Client(api_key=self._api_key, base_url=self._base_url)
-        self._ctx = self._client.session(board=self._board_type)
-        self._session = self._ctx.__enter__()
-
-        if self._firmware:
-            self._session.flash(self._firmware)
+        # Python does not call __exit__ when __enter__ raises, so end the session here.
+        try:
+            ctx = self._client.session(board=self._board_type)
+            self._session = ctx.__enter__()
+            self._ctx = ctx
+            if self._firmware:
+                self._session.flash(self._firmware)
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
 
         return self
 

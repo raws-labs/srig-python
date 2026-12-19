@@ -25,7 +25,8 @@ class Serial:
         self._buf: deque[str] = deque()
         self._lock = threading.Lock()
         self._closed = False
-        self._error: Exception | None = None
+        # Why the reader thread stopped; None while it runs.
+        self._ended: str | None = None
 
         # Flash completion is signalled by a ``flash_done`` frame on this same
         # serial WebSocket (the coordinator forwards it from the pod). We latch
@@ -53,6 +54,8 @@ class Serial:
         """Reset flash-completion state; call immediately before uploading."""
         self._flash_result = None
         self._flash_event.clear()
+        if self._ended is not None:
+            self._flash_event.set()  # no frame will come, so do not wait for one
         with self._lock:
             self._flash_armed = True
             self._flash_started = False
@@ -68,17 +71,15 @@ class Serial:
         """Block until a ``flash_done`` frame arrives on the serial WS.
 
         Returns ``(success, error_message)``. Raises :class:`SerialTimeout` if
-        no ``flash_done`` is received within *timeout* seconds.
+        no ``flash_done`` is received within *timeout* seconds or the
+        connection ends first.
         """
-        if not self._flash_event.wait(timeout):
-            extra = ""
-            if self._error is not None:
-                extra = f" (reader thread died: {self._error})"
+        self._flash_event.wait(timeout)
+        if self._flash_result is None:
             raise SerialTimeout(
-                f"flash did not complete within {timeout}s "
-                f"(no flash_done received).{extra}"
+                f"flash did not complete{self._cause(timeout)} (no flash_done received)."
             )
-        return self._flash_result or (False, "no flash result")
+        return self._flash_result
 
     # -- write ----------------------------------------------------------------
 
@@ -93,11 +94,14 @@ class Serial:
     def read(self, n: int = 4096, timeout: float = 5.0) -> str:
         """Read up to *n* characters from the receive buffer.
 
-        Blocks until at least one character is available or *timeout* expires.
+        Blocks until at least one character is available, *timeout* expires or
+        the connection ends. A *timeout* of 0 checks the buffer once.
         Characters beyond *n* stay in the buffer for the next read.
         """
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
+            # Decided before looking at the buffer, so the last look misses nothing.
+            last = self._ended is not None or time.monotonic() >= deadline
             with self._lock:
                 if self._buf:
                     text = "".join(self._buf)
@@ -105,20 +109,23 @@ class Serial:
                     if len(text) > n:
                         self._buf.append(text[n:])
                     return text[:n]
+            if last:
+                raise SerialTimeout(f"No data received{self._cause(timeout)}")
             time.sleep(0.05)
-        raise SerialTimeout(f"No data received within {timeout}s")
 
     def read_until(self, pattern: str, timeout: float = 10.0) -> str:
         """Read until *pattern* appears in the accumulated output.
 
         Returns everything up to and including the matched text.
-        Data after the match is preserved in the buffer for subsequent reads.
+        Data after the match is preserved in the buffer for subsequent reads,
+        and so is everything received when the pattern does not appear in time.
         """
         collected: list[str] = []
         deadline = time.monotonic() + timeout
         regex = re.compile(re.escape(pattern))
 
-        while time.monotonic() < deadline:
+        while True:
+            last = self._ended is not None or time.monotonic() >= deadline
             with self._lock:
                 if self._buf:
                     collected.append("".join(self._buf))
@@ -133,14 +140,15 @@ class Serial:
                     with self._lock:
                         self._buf.appendleft(remainder)
                 return full[: m.end()]
+            if last:
+                break
             time.sleep(0.05)
 
-        full = "".join(collected)
-        extra = ""
-        if self._error is not None:
-            extra = f" (reader thread died: {self._error})"
+        if full:
+            with self._lock:
+                self._buf.appendleft(full)
         raise SerialTimeout(
-            f"Pattern {pattern!r} not found within {timeout}s.{extra} "
+            f"Pattern {pattern!r} not found{self._cause(timeout)}. "
             f"Received so far: {full[-200:]!r}"
         )
 
@@ -166,8 +174,15 @@ class Serial:
 
     # -- internal -------------------------------------------------------------
 
+    def _cause(self, timeout: float) -> str:
+        """Why a wait gave up, as the tail of an error message."""
+        if self._ended is not None:
+            return f": serial connection ended ({self._ended})"
+        return f" within {timeout}s"
+
     def _read_loop(self) -> None:
         """Background thread: read WebSocket frames into the buffer."""
+        reason = "closed by the server"
         try:
             for raw in self._ws:
                 if self._closed:
@@ -199,6 +214,8 @@ class Serial:
                         str(msg.get("error", "") or ""),
                     )
                     self._flash_event.set()
-        except Exception as exc:  # noqa: BLE001 - surfaced to the caller as "reader thread died"
-            if not self._closed:
-                self._error = exc
+        except Exception as exc:  # noqa: BLE001 - surfaced to the caller through _cause()
+            reason = str(exc) or repr(exc)
+        finally:
+            self._ended = "closed by the client" if self._closed else reason
+            self._flash_event.set()

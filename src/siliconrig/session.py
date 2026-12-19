@@ -38,7 +38,11 @@ class Session:
         ws_base = base_url.replace("https://", "").replace("http://", "")
         ws_url = f"{ws_scheme}://{ws_base}/v1/sessions/{session_id}/serial"
 
-        self.serial = Serial(ws_url, api_key)
+        try:
+            self.serial = Serial(ws_url, api_key)
+        except BaseException:
+            self._end()  # the session already exists on the server
+            raise
 
     # -- firmware -------------------------------------------------------------
 
@@ -118,7 +122,10 @@ class Session:
         try:
             self.serial.close()
         finally:
-            try:
-                self._http.delete(f"/v1/sessions/{self.id}")
-            except httpx.HTTPError:
-                pass  # the coordinator ends an unattended session on its own
+            self._end()
+
+    def _end(self) -> None:
+        try:
+            self._http.delete(f"/v1/sessions/{self.id}")
+        except httpx.HTTPError:
+            pass  # the coordinator ends an unattended session on its own

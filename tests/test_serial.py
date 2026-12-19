@@ -49,6 +49,42 @@ class TestRead:
         assert serial.read(4, timeout=1) == "4567"
         assert serial.read(timeout=1) == "89"
 
+    def test_zero_timeout_returns_buffered_data(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", "boot ok\n")
+        time.sleep(0.15)
+        assert serial.expect("boot", timeout=0) == "boot"
+        assert serial.read(timeout=0) == " ok\n"
+
+
+class TestConnectionEnds:
+    def test_buffered_data_first_then_fails_at_once(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", "boot ok\n")
+        time.sleep(0.15)
+        ws.close()
+        time.sleep(0.15)
+        start = time.monotonic()
+        with pytest.raises(SerialTimeout, match="closed by the server"):
+            serial.expect("NEVER", timeout=5)
+        assert serial.read(timeout=5) == "boot ok\n"
+        with pytest.raises(SerialTimeout, match="closed by the server"):
+            serial.read(timeout=5)
+        assert time.monotonic() - start < 1
+
+    @pytest.mark.parametrize("close_first", [True, False])
+    def test_wait_flash_fails_at_once(self, serial_conn, close_first):
+        serial, ws = serial_conn
+        if close_first:
+            ws.close()
+            time.sleep(0.15)
+        serial.arm_flash()
+        ws.close()
+        start = time.monotonic()
+        with pytest.raises(SerialTimeout, match="closed by the server"):
+            serial.wait_flash(timeout=5)
+        assert time.monotonic() - start < 1
+
 
 class TestReadUntil:
     def test_finds_pattern(self, serial_conn):
@@ -65,6 +101,15 @@ class TestReadUntil:
         time.sleep(0.15)
         with pytest.raises(SerialTimeout, match="partial"):
             serial.read_until("NEVER", timeout=0.3)
+
+    def test_timeout_keeps_received_for_the_next_read(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject_raw({"type": "serial_data", "data": base64.b64encode(b"B ready, C st").decode()})
+        with pytest.raises(SerialTimeout):
+            serial.expect("A ready", timeout=0.3)
+        ws.inject_raw({"type": "serial_data", "data": base64.b64encode(b"arted").decode()})
+        assert serial.expect("B ready", timeout=1) == "B ready"
+        assert serial.expect("C started", timeout=1) == ", C started"
 
 
 class TestExpect:

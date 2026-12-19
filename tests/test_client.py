@@ -39,6 +39,18 @@ class TestClientInit:
         c.close()
 
 
+class TestSession:
+    @patch("siliconrig.session.Serial", side_effect=OSError("connect failed"))
+    @patch("siliconrig.client.httpx.Client")
+    def test_failed_serial_connect_ends_session(self, MockHttp, _):
+        http = MockHttp.return_value
+        http.post.return_value.json.return_value = {"id": "sess_1"}
+        client = Client(api_key="sk_test")
+        with pytest.raises(OSError, match="connect failed"), client.session("esp32-s3"):
+            pass
+        http.delete.assert_called_once_with("/v1/sessions/sess_1")
+
+
 class TestCheck:
     def test_success_passes(self):
         resp = MagicMock()

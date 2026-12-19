@@ -2,7 +2,10 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from siliconrig.board import Board
+from siliconrig.exceptions import FlashError
 
 
 class TestBoardContextManager:
@@ -34,6 +37,23 @@ class TestBoardContextManager:
             pass
 
         mock_session.flash.assert_not_called()
+
+    @patch("siliconrig.session.Serial")
+    @patch("siliconrig.client.httpx.Client")
+    def test_failed_flash_ends_session(self, MockHttp, MockSerial, tmp_path):
+        http = MockHttp.return_value
+        http.post.return_value.json.return_value = {"id": "sess_1"}
+        MockSerial.return_value.wait_flash.return_value = (False, "bad image")
+        firmware = tmp_path / "app.bin"
+        firmware.write_bytes(b"x")
+
+        # The held exception keeps the frames alive, so garbage collection cannot end it.
+        board = Board("esp32-s3", firmware=firmware, api_key="sk_test")
+        with pytest.raises(FlashError) as held, board:
+            pass
+        http.delete.assert_called_once_with("/v1/sessions/sess_1")
+        http.close.assert_called_once()
+        assert "bad image" in str(held.value)
 
 
 class TestBoardProxies:

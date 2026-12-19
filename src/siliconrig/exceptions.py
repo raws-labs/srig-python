@@ -18,4 +18,4 @@ class FlashError(SiliconrigError):
 
 
 class SerialTimeout(SiliconrigError):
-    """Serial read/expect timed out."""
+    """Serial read/expect timed out, or the connection ended while waiting."""
