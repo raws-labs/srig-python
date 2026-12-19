@@ -57,6 +57,40 @@ class TestRead:
         assert serial.read(timeout=0) == " ok\n"
 
 
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+class TestSplitCharacters:
+    """A character can arrive split across two or more serial_data frames."""
+
+    def test_two_byte_character_split_across_frames(self, serial_conn):
+        serial, ws = serial_conn
+        data = "temp 25.0\u00b0C\n".encode()
+        cut = data.index(b"\xc2") + 1
+        ws.inject("serial_data", _b64(data[:cut]))
+        ws.inject("serial_data", _b64(data[cut:]))
+        time.sleep(0.15)
+        assert serial.expect("25.0\u00b0C", timeout=1) == "temp 25.0\u00b0C"
+
+    def test_three_byte_character_split_three_ways(self, serial_conn):
+        serial, ws = serial_conn
+        data = "price \u20ac5\n".encode()
+        start = data.index(b"\xe2")
+        for part in (data[: start + 1], data[start + 1 : start + 2], data[start + 2 :]):
+            ws.inject("serial_data", _b64(part))
+        time.sleep(0.15)
+        assert serial.read(timeout=1) == "price \u20ac5\n"
+
+    def test_unfinished_character_at_the_end_shows_as_replacement(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", _b64(b"ok \xe2\x82"))
+        time.sleep(0.15)
+        ws.close()
+        time.sleep(0.15)
+        assert serial.read(timeout=1) == "ok \ufffd"
+
+
 class TestConnectionEnds:
     def test_buffered_data_first_then_fails_at_once(self, serial_conn):
         serial, ws = serial_conn
@@ -199,6 +233,16 @@ class TestWaitFlash:
         out = serial.read(timeout=1)
         assert "boot banner" in out
         assert "old firmware" not in out
+
+    def test_old_firmware_half_character_is_dropped(self, serial_conn):
+        serial, ws = serial_conn
+        serial.arm_flash()
+        ws.inject("serial_data", _b64(b"old firmware 25.0\xc2"))
+        ws.inject_raw({"type": "flash_output", "line": "st-flash 1.9.0"})
+        ws.inject("serial_data", _b64(b"boot banner\n"))
+        ws.inject_raw({"type": "flash_done", "success": True, "error": ""})
+        serial.wait_flash(timeout=2)
+        assert serial.read(timeout=1) == "boot banner\n"
 
     def test_arm_flash_resets_previous_result(self, serial_conn):
         serial, ws = serial_conn
