@@ -41,6 +41,14 @@ class TestRead:
         with pytest.raises(SerialTimeout):
             serial.read(timeout=0.2)
 
+    def test_keeps_what_is_past_n_for_the_next_read(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", base64.b64encode(b"0123456789").decode())
+        time.sleep(0.15)
+        assert serial.read(4, timeout=1) == "0123"
+        assert serial.read(4, timeout=1) == "4567"
+        assert serial.read(timeout=1) == "89"
+
 
 class TestReadUntil:
     def test_finds_pattern(self, serial_conn):
