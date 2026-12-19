@@ -94,6 +94,7 @@ class Serial:
         """Read up to *n* characters from the receive buffer.
 
         Blocks until at least one character is available or *timeout* expires.
+        Characters beyond *n* stay in the buffer for the next read.
         """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -101,6 +102,8 @@ class Serial:
                 if self._buf:
                     text = "".join(self._buf)
                     self._buf.clear()
+                    if len(text) > n:
+                        self._buf.append(text[n:])
                     return text[:n]
             time.sleep(0.05)
         raise SerialTimeout(f"No data received within {timeout}s")
