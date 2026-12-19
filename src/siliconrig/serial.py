@@ -1,6 +1,7 @@
 """Serial interface over WebSocket."""
 
 import base64
+import codecs
 import json
 import re
 import threading
@@ -24,6 +25,9 @@ class Serial:
     def __init__(self, ws_url: str, api_key: str) -> None:
         self._buf: deque[str] = deque()
         self._lock = threading.Lock()
+        # One decoder across frames, so a character split between two
+        # serial_data frames is decoded whole instead of as two U+FFFD.
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._closed = False
         # Why the reader thread stopped; None while it runs.
         self._ended: str | None = None
@@ -65,6 +69,8 @@ class Serial:
         with self._lock:
             if self._flash_armed and not self._flash_started:
                 self._buf.clear()
+                # Drop any half character the old firmware left behind too.
+                self._decoder.reset()
                 self._flash_started = True
 
     def wait_flash(self, timeout: float) -> tuple[bool, str]:
@@ -197,11 +203,15 @@ class Serial:
                 if mtype == "serial_data":
                     raw_data = msg.get("data", "")
                     try:
-                        text = base64.b64decode(raw_data).decode("utf-8", errors="replace")
+                        data = base64.b64decode(raw_data)
                     except (ValueError, TypeError):
                         text = raw_data
-                    with self._lock:
-                        self._buf.append(text)
+                    else:
+                        text = self._decoder.decode(data)
+                    # A frame can end mid-character and decode to nothing yet.
+                    if text:
+                        with self._lock:
+                            self._buf.append(text)
                 elif mtype == "flash_output":
                     self._drop_old_output()
                 elif mtype == "flash_done":
@@ -217,5 +227,10 @@ class Serial:
         except Exception as exc:  # noqa: BLE001 - surfaced to the caller through _cause()
             reason = str(exc) or repr(exc)
         finally:
+            # Bytes of a character that never finished still show up, as U+FFFD.
+            tail = self._decoder.decode(b"", final=True)
+            if tail:
+                with self._lock:
+                    self._buf.append(tail)
             self._ended = "closed by the client" if self._closed else reason
             self._flash_event.set()
