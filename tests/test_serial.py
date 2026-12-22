@@ -253,3 +253,43 @@ class TestWaitFlash:
         serial.arm_flash()
         with pytest.raises(SerialTimeout):
             serial.wait_flash(timeout=0.3)
+
+
+class TestPowerCycle:
+    def test_drops_old_output_and_keeps_the_new_boot(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", _b64(b"old boot Ready\n"))
+        time.sleep(0.15)
+        serial.arm_power_cycle()
+        ws.inject_raw({"type": "power_cycle_done", "success": True, "error": ""})
+        assert serial.wait_power_cycle(timeout=2) == (True, "")
+        ws.inject("serial_data", _b64(b"new boot Ready\n"))
+        assert serial.expect("Ready", timeout=1) == "new boot Ready"
+
+    def test_failure_keeps_output(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", _b64(b"still running\n"))
+        time.sleep(0.15)
+        serial.arm_power_cycle()
+        ws.inject_raw({"type": "power_cycle_done", "success": False, "error": "no usb_port"})
+        assert serial.wait_power_cycle(timeout=2) == (False, "no usb_port")
+        assert serial.read(timeout=1) == "still running\n"
+
+    def test_unarmed_power_cycle_keeps_output(self, serial_conn):
+        serial, ws = serial_conn
+        ws.inject("serial_data", _b64(b"before\n"))
+        ws.inject_raw({"type": "power_cycle_done", "success": True, "error": ""})
+        time.sleep(0.15)
+        assert serial.read(timeout=1) == "before\n"
+
+    def test_times_out_or_fails_when_the_connection_ends(self, serial_conn):
+        serial, ws = serial_conn
+        serial.arm_power_cycle()
+        with pytest.raises(SerialTimeout, match="power cycle did not complete within"):
+            serial.wait_power_cycle(timeout=0.3)
+        serial.arm_power_cycle()
+        ws.close()
+        start = time.monotonic()
+        with pytest.raises(SerialTimeout, match="closed by the server"):
+            serial.wait_power_cycle(timeout=5)
+        assert time.monotonic() - start < 1

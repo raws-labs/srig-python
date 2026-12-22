@@ -96,11 +96,26 @@ class Session:
 
     # -- power ----------------------------------------------------------------
 
-    def reset(self) -> None:
-        """Power-cycle the board via USB hub port control."""
+    def reset(self, timeout: float = 30.0) -> None:
+        """Power-cycle the board via USB hub port control.
+
+        Returns once the board has power again. The serial buffer then holds
+        only the new boot's output: what the board printed before is dropped.
+
+        Raises:
+            SessionError: If the power cycle is refused, fails or times out.
+        """
+        # Armed before the request, so a fast power_cycle_done is not missed.
+        self.serial.arm_power_cycle()
         resp = self._http.post(f"/v1/sessions/{self.id}/power-cycle")
         if not resp.is_success:
             raise SessionError(f"Power cycle failed: {resp.text}")
+        try:
+            success, err = self.serial.wait_power_cycle(timeout)
+        except SerialTimeout as exc:
+            raise SessionError(str(exc)) from exc
+        if not success:
+            raise SessionError(f"Power cycle failed: {err or 'unknown'}")
 
     # -- info -----------------------------------------------------------------
 

@@ -51,6 +51,33 @@ class TestSession:
         http.delete.assert_called_once_with("/v1/sessions/sess_1")
 
 
+class TestReset:
+    def _session(self, MockHttp, MockSerial, result):
+        from siliconrig.session import Session
+
+        http = MockHttp.return_value
+        http.post.return_value.is_success = True
+        MockSerial.return_value.wait_power_cycle.return_value = result
+        return Session("sess_1", {}, http, "http://localhost", "sk_test"), http
+
+    @patch("siliconrig.session.Serial")
+    @patch("siliconrig.client.httpx.Client")
+    def test_waits_for_the_power_cycle(self, MockHttp, MockSerial):
+        session, http = self._session(MockHttp, MockSerial, (True, ""))
+        session.reset(timeout=7)
+        serial = MockSerial.return_value
+        assert serial.method_calls[0][0] == "arm_power_cycle"
+        http.post.assert_called_once_with("/v1/sessions/sess_1/power-cycle")
+        serial.wait_power_cycle.assert_called_once_with(7)
+
+    @patch("siliconrig.session.Serial")
+    @patch("siliconrig.client.httpx.Client")
+    def test_failed_power_cycle_raises(self, MockHttp, MockSerial):
+        session, _ = self._session(MockHttp, MockSerial, (False, "no usb_port configured"))
+        with pytest.raises(SessionError, match="no usb_port configured"):
+            session.reset()
+
+
 class TestCheck:
     def test_success_passes(self):
         resp = MagicMock()

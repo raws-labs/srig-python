@@ -104,10 +104,10 @@ class Board:
         assert self._session is not None
         self._session.flash(firmware, timeout=timeout)
 
-    def reset(self) -> None:
-        """Power-cycle the board."""
+    def reset(self, timeout: float = 30.0) -> None:
+        """Power-cycle the board and wait until it has power again."""
         assert self._session is not None
-        self._session.reset()
+        self._session.reset(timeout=timeout)
 
     def info(self) -> dict[str, Any]:
         """Get session details."""

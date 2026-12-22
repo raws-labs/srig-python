@@ -44,6 +44,13 @@ class Serial:
         self._flash_armed = False
         self._flash_started = False
 
+        # A power cycle ends with a ``power_cycle_done`` frame. The pod closes the
+        # port before it cuts power and reopens it afterwards, so everything
+        # before that frame is the old boot's output and is dropped when armed.
+        self._power_event = threading.Event()
+        self._power_result: tuple[bool, str] | None = None
+        self._power_armed = False
+
         headers = {"X-API-Key": api_key}
         self._ws = ws_sync.connect(
             ws_url, additional_headers=headers, close_timeout=_WS_CLOSE_TIMEOUT
@@ -86,6 +93,31 @@ class Serial:
                 f"flash did not complete{self._cause(timeout)} (no flash_done received)."
             )
         return self._flash_result
+
+    # -- power cycle completion -----------------------------------------------
+
+    def arm_power_cycle(self) -> None:
+        """Reset power-cycle state; call immediately before requesting one."""
+        self._power_result = None
+        self._power_event.clear()
+        if self._ended is not None:
+            self._power_event.set()
+        with self._lock:
+            self._power_armed = True
+
+    def wait_power_cycle(self, timeout: float) -> tuple[bool, str]:
+        """Block until a ``power_cycle_done`` frame arrives on the serial WS.
+
+        Returns ``(success, error_message)``. Raises :class:`SerialTimeout` if
+        none arrives within *timeout* seconds or the connection ends first.
+        """
+        self._power_event.wait(timeout)
+        if self._power_result is None:
+            raise SerialTimeout(
+                f"power cycle did not complete{self._cause(timeout)} "
+                "(no power_cycle_done received)."
+            )
+        return self._power_result
 
     # -- write ----------------------------------------------------------------
 
@@ -224,6 +256,15 @@ class Serial:
                         str(msg.get("error", "") or ""),
                     )
                     self._flash_event.set()
+                elif mtype == "power_cycle_done":
+                    success = bool(msg.get("success", False))
+                    with self._lock:
+                        if self._power_armed and success:
+                            self._buf.clear()
+                            self._decoder.reset()
+                        self._power_armed = False
+                    self._power_result = (success, str(msg.get("error", "") or ""))
+                    self._power_event.set()
         except Exception as exc:  # noqa: BLE001 - surfaced to the caller through _cause()
             reason = str(exc) or repr(exc)
         finally:
@@ -234,3 +275,4 @@ class Serial:
                     self._buf.append(tail)
             self._ended = "closed by the client" if self._closed else reason
             self._flash_event.set()
+            self._power_event.set()
